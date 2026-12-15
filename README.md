@@ -5,12 +5,12 @@ macOS, and D3D11-only EGL/GLES DLLs for Windows x64. The pinned default is the
 ANGLE M143 branch
 `chromium/7499` (December 2025).
 
-The GitHub Actions workflow produces:
+The GitHub Actions workflow publishes two packages.
 
-- `ANGLE.xcframework.zip`: arm64 iPhone/iPad device, arm64 simulator, and
-  arm64 Apple Silicon macOS
-- `ANGLE-windows-x64.zip`: x64 Release EGL/GLES DLLs, import libraries,
-  headers, D3D compiler and a D3D11 WARP smoke test
+- `ANGLE.xcframework.zip` includes arm64 iPhone/iPad and simulator libraries
+  and a universal macOS library for Apple Silicon (arm64) and Intel (x86_64).
+- `ANGLE-windows-x64.zip` includes x64 Release EGL/GLES DLLs, import libraries,
+  headers, the D3D compiler and a D3D11 WARP smoke test.
 
 The unified XCFramework contains one complete `libANGLE.a` per platform slice
 with EGL and GLES entry points. Build arguments are kept in the
@@ -22,7 +22,8 @@ workflow can also be run manually with an ANGLE ref and optional release tag.
 Branch pushes use the default ANGLE ref and publish a release named
 `angle-m143-build-<run id>` after all builds and checks succeed.
 
-See `PACKAGE_README.md` for Xcode linker requirements.
+See [Apple integration notes](PACKAGE_README.md) for Xcode linker requirements
+and the macOS slice path change.
 See [Windows integration notes](PACKAGE_README.windows.md) for the DLL layout,
 linker requirements and validation limits. Windows uses VS2022, the Windows
 SDK and Chromium's downloaded clang-cl; `DEPOT_TOOLS_WIN_TOOLCHAIN=0` selects
@@ -34,9 +35,39 @@ disabling automatic updates, then invokes that checkout's tools by explicit path
 To build, open **Actions → Build and publish ANGLE libraries → Run workflow**,
 keep the default `angle_ref` or select a compatible upstream ref, and optionally
 set `release_tag`. Pushing to `main` or a `v*` tag starts the same complete build. Download
-`ANGLE-windows-x64.zip` from the resulting Release or the `angle-windows-release`
-workflow artifact. No personal access token is needed; publishing uses the
+the ZIPs from the resulting Release. The workflow also uploads
+`ANGLE.xcframework.zip` as the `angle-release` artifact and
+`ANGLE-windows-x64.zip` as `angle-windows-release`. Publishing uses the
 workflow's existing `GITHUB_TOKEN` permissions.
+
+## Universal macOS library
+
+The macOS job builds `libEGL_static` twice from the same patched checkout.
+Both builds target macOS 12.0 or later and use Metal.
+
+| Mac | GN configuration | GN CPU | Output directory |
+| --- | --- | --- | --- |
+| Apple Silicon | [args.mac.arm64.gn](args.mac.arm64.gn) | `arm64` | `out/macos-arm64` |
+| Intel | [args.mac.x64.gn](args.mac.x64.gn) | `x64` | `out/macos-x86_64` |
+
+The job checks each archive's architecture and exported EGL/GLES symbols.
+`lipo -create` combines the two archives into one `libANGLE.a` before
+`xcodebuild -create-xcframework`. Xcode packages both CPUs in the same
+`macos-arm64_x86_64` slice. Each iOS slice remains arm64 only.
+
+To repeat the packaging checks on a Mac with Xcode, run the following from
+this repository after extracting the release ZIP.
+
+```sh
+python3 scripts/verify-xcframework.py /path/to/ANGLE/ANGLE.xcframework
+```
+
+The verifier checks the plist, headers and actual architectures of all three
+slices. It compiles and links [MetalShaderSmoke.cpp](tests/MetalShaderSmoke.cpp)
+for both Mac CPUs against the packaged archive. GPU execution is a separate
+check described below.
+
+## Windows validation
 
 The Windows job compiles and executes [WindowsEGLSmoke.cpp](tests/WindowsEGLSmoke.cpp)
 against the staged package. It checks an ES3 pbuffer shader draw/readback and
@@ -82,18 +113,21 @@ compiler behavior; older deployment targets may hide the issue.
 For a package unpacked at `/path/to/ANGLE`, run on macOS 27 with Xcode 27:
 
 ```sh
-angle_slice=/path/to/ANGLE/ANGLE.xcframework/macos-arm64
+angle_slice=/path/to/ANGLE/ANGLE.xcframework/macos-arm64_x86_64
 xcrun --sdk macosx clang++ -std=c++17 -target arm64-apple-macos27.0 \
   -I "$angle_slice/Headers" tests/MetalShaderSmoke.cpp "$angle_slice/libANGLE.a" \
   -Wl,-ObjC -framework Metal -framework QuartzCore -framework IOSurface \
-  -framework Foundation -framework CoreFoundation -framework CoreGraphics -framework IOKit \
+  -framework Foundation -framework CoreFoundation -framework CoreGraphics -framework Cocoa -framework IOKit \
   -o /tmp/angle-metal-smoke
 /tmp/angle-metal-smoke
 ```
 
+To run a native Intel GPU check on a Metal-capable Mac, use
+`-target x86_64-apple-macos12.0` in the command above. This checks the Intel
+renderer at the package's deployment target. The macOS 27 regression check
+uses the arm64 command above.
+
 For an iOS 27 simulator, use the `ios-arm64-simulator` slice,
-`--sdk iphonesimulator -target arm64-apple-ios27.0-simulator`, omit `IOKit`,
+`--sdk iphonesimulator -target arm64-apple-ios27.0-simulator`, omit `Cocoa` and `IOKit`,
 and run the executable with `xcrun simctl spawn <device-uuid> /tmp/angle-metal-smoke`.
-Both cases must print `PASS` with `GL error=0x0`. The workflow's macOS 15
-runners retain the existing link checks; this OS 27 GPU check runs separately
-on a compatible system.
+Each GPU run should print `PASS` with `GL error=0x0`.

@@ -64,7 +64,7 @@ jobs:
               '',
               '## Assets',
               '',
-              '- `ANGLE.xcframework.zip`: iOS arm64 device, arm64 simulator, and macOS arm64',
+              '- `ANGLE.xcframework.zip`: iOS arm64 device, arm64 simulator, and universal macOS (arm64 + x86_64)',
               '- `ANGLE-windows-x64.zip`: Windows x64 Release DLLs, D3D compiler, import libraries and headers',
               '',
               'Packages include the ANGLE license, integration notes, source revision,',
@@ -227,7 +227,7 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    name: Build macOS slice
+    name: Build universal macOS slice (arm64 and x86_64)
     needs: create-release
     runs-on: macos-15
     timeout-minutes: 180
@@ -276,56 +276,52 @@ jobs:
             xcrun -sdk macosx metal -c "$metal_test_dir/test.metal" -o "$metal_test_dir/test.air"
           fi
 
-      - name: Build macOS arm64
+      - name: Build and verify macOS arm64 and x86_64
         run: |
           cd angle-src/angle
-          mkdir -p out/macos-arm64
-          cp "$GITHUB_WORKSPACE/args.mac.arm64.gn" out/macos-arm64/args.gn
-          gn gen out/macos-arm64
-          autoninja -C out/macos-arm64 libEGL_static
-          gn args out/macos-arm64 --list > out/macos-arm64/args.full.txt
-          test -f out/macos-arm64/obj/libEGL_static.a
-          archive_type="$(file out/macos-arm64/obj/libEGL_static.a)"
-          [[ "$archive_type" != *"thin archive"* ]]
+          for arch in arm64 x86_64; do
+            # GN calls the Intel target x64. Apple tools use x86_64.
+            cpu="$arch"
+            if [[ "$arch" == x86_64 ]]; then cpu=x64; fi
+            out="out/macos-$arch"
+            mkdir -p "$out"
+            cp "$GITHUB_WORKSPACE/args.mac.$cpu.gn" "$out/args.gn"
+            gn gen "$out"
+            autoninja -C "$out" libEGL_static
+            gn args "$out" --list > "$out/args.full.txt"
 
-      - name: Verify and stage macOS slice
+            archive="$out/obj/libEGL_static.a"
+            test -f "$archive"
+            [[ "$(file "$archive")" != *"thin archive"* ]]
+            test "$(lipo -archs "$archive")" = "$arch"
+            nm -gU "$archive" > "$out/symbols.txt"
+            grep -q '_eglGetDisplay$' "$out/symbols.txt"
+            grep -q '_glClear$' "$out/symbols.txt"
+          done
+
+      - name: Stage one universal macOS library
         run: |
           cd angle-src/angle
           slice_root=dist/angle-macos-slice
-          mkdir -p "$slice_root/Headers" "$slice_root/macos-arm64" \
-            "$slice_root/build-config" staging
+          mkdir -p "$slice_root/Headers" "$slice_root/build-config"
           cp -R include/EGL include/GLES2 include/GLES3 include/KHR "$slice_root/Headers/"
-          cp out/macos-arm64/obj/libEGL_static.a "$slice_root/macos-arm64/libANGLE.a"
-
-          nm -gU "$slice_root/macos-arm64/libANGLE.a" > staging/macos-symbols.txt
-          grep -q '_eglGetDisplay$' staging/macos-symbols.txt
-          grep -q '_glClear$' staging/macos-symbols.txt
-          test "$(lipo -archs "$slice_root/macos-arm64/libANGLE.a")" = "arm64"
-
-          xcrun clang++ -std=c++20 -x objective-c++ -I "$slice_root/Headers" \
-            -c -o staging/smoke.o - <<'SOURCE'
-          #include <EGL/egl.h>
-          #include <GLES2/gl2.h>
-          int main() {
-              EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-              glClear(GL_COLOR_BUFFER_BIT);
-              return display == EGL_NO_DISPLAY;
-          }
-          SOURCE
-          xcrun clang++ staging/smoke.o "$slice_root/macos-arm64/libANGLE.a" -ObjC \
-            -framework Metal -framework QuartzCore -framework IOSurface \
-            -framework Foundation -framework CoreFoundation \
-            -framework CoreGraphics -framework Cocoa -framework IOKit \
-            -o staging/angle-link-smoke
+          lipo -create out/macos-arm64/obj/libEGL_static.a \
+            out/macos-x86_64/obj/libEGL_static.a -output "$slice_root/libANGLE.a"
+          for arch in arm64 x86_64; do
+            lipo "$slice_root/libANGLE.a" -verify_arch "$arch"
+          done
 
           cp LICENSE "$slice_root/"
           cp out/macos-arm64/args.gn "$slice_root/build-config/args.mac.arm64.gn"
           cp out/macos-arm64/args.full.txt "$slice_root/build-config/args.mac.arm64.full.txt"
+          cp out/macos-x86_64/args.gn "$slice_root/build-config/args.mac.x64.gn"
+          cp out/macos-x86_64/args.full.txt "$slice_root/build-config/args.mac.x64.full.txt"
           {
             echo "ANGLE_REF=$ANGLE_REF"
             echo "ANGLE_COMMIT=$(git rev-parse HEAD)"
             echo "PACKAGING_COMMIT=$GITHUB_SHA"
             echo "XCODE_VERSION=$(xcodebuild -version | tr '\n' ' ')"
+            echo "MACOS_ARCHS=$(lipo -archs "$slice_root/libANGLE.a")"
           } > "$slice_root/build-config/BUILD_INFO.macos.txt"
 
       - name: Upload macOS slice
@@ -454,25 +450,19 @@ jobs:
 
       - name: Create and verify unified XCFramework
         run: |
-          mkdir -p dist/ANGLE/build-config staging
+          mkdir -p dist/ANGLE/build-config
 
           xcodebuild -create-xcframework \
             -library release-inputs/ios/device/libANGLE.a \
             -headers release-inputs/ios/Headers \
             -library release-inputs/ios/simulator/libANGLE.a \
             -headers release-inputs/ios/Headers \
-            -library release-inputs/macos/macos-arm64/libANGLE.a \
+            -library release-inputs/macos/libANGLE.a \
             -headers release-inputs/macos/Headers \
             -output dist/ANGLE/ANGLE.xcframework
 
           plutil -lint dist/ANGLE/ANGLE.xcframework/Info.plist
-          plutil -p dist/ANGLE/ANGLE.xcframework/Info.plist > staging/xcframework-info.txt
-          grep -q 'ios-arm64' staging/xcframework-info.txt
-          grep -q 'ios-arm64-simulator' staging/xcframework-info.txt
-          grep -q 'macos-arm64' staging/xcframework-info.txt
-          test -f dist/ANGLE/ANGLE.xcframework/ios-arm64/libANGLE.a
-          test -f dist/ANGLE/ANGLE.xcframework/ios-arm64-simulator/libANGLE.a
-          test -f dist/ANGLE/ANGLE.xcframework/macos-arm64/libANGLE.a
+          python3 scripts/verify-xcframework.py dist/ANGLE/ANGLE.xcframework
 
           cp release-inputs/ios/LICENSE dist/ANGLE/
           cp PACKAGE_README.md dist/ANGLE/README.md
