@@ -32,7 +32,40 @@ uses `/MT` internally. Its GN arguments are in [args.windows.x64.gn](args.window
 The Windows job initializes depot_tools' CIPD/Python environment before
 disabling automatic updates, then invokes that checkout's tools by explicit path.
 
-To build, open **Actions → Build and publish ANGLE libraries → Run workflow**,
+## Build the Windows x64 DLLs locally
+
+Install Git for Windows, PowerShell 7.4 or later (`pwsh`), Visual Studio 2022
+or Build Tools with the x64 C++ tools, and Windows SDK `10.0.26100.0`.
+Use a short checkout path without spaces, such as `C:\src\angle-build`,
+because some depot_tools scripts invoke Python with an unquoted path.
+From a regular Command Prompt in the repository, run
+
+```bat
+build-windows.bat
+```
+
+This is the same command GitHub Actions uses. It selects the VS2022 x64
+environment, fetches ANGLE and its dependencies into `.build/windows/`,
+builds the D3D11 Release DLLs, checks their exports and runs the WARP smoke
+test. The SDK is available in `dist/ANGLE-windows-x64/` and
+`ANGLE-windows-x64.zip`. The local command does not publish a release.
+
+Set `ANGLE_REF` to select a compatible branch, tag or commit (default
+`chromium/7499`) and `JOBS` to change the number of parallel jobs (default
+`4`). To split compilation and packaging, run
+
+```bat
+set JOBS=8
+build-windows.bat build
+build-windows.bat package
+```
+
+The `package` command reuses the last successful build and reruns the
+checks without fetching dependencies or recompiling ANGLE.
+
+## Publish with GitHub Actions
+
+Open **Actions → Build and publish ANGLE libraries → Run workflow**,
 keep the default `angle_ref` or select a compatible upstream ref, and optionally
 set `release_tag`. Pushing to `main` or a `v*` tag starts the same complete build. Download
 the ZIPs from the resulting Release. The workflow also uploads

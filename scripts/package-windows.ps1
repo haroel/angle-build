@@ -1,13 +1,14 @@
 param(
     [Parameter(Mandatory = $true)]
-    [string]$AngleSource
+    [string]$AngleSource,
+    [string]$DepotTools = (Join-Path $env:RUNNER_TEMP 'angle-depot-tools')
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $PSNativeCommandUseErrorActionPreference = $true
 
-# Run from an x64 VS2022 developer environment (the workflow calls VsDevCmd).
+# Run from an x64 VS2022 developer environment (build-windows.bat calls VsDevCmd).
 $repository = Split-Path -Parent $PSScriptRoot
 $AngleSource = (Resolve-Path $AngleSource).Path
 $build = Join-Path $AngleSource 'out/windows-x64'
@@ -70,7 +71,7 @@ finally { Pop-Location }
 
 $angleCommit = & git -C $AngleSource rev-parse HEAD
 $packagingCommit = & git -C $repository rev-parse HEAD
-$depotCommit = & git -C (Join-Path $env:RUNNER_TEMP 'angle-depot-tools') rev-parse HEAD
+$depotCommit = & git -C $DepotTools rev-parse HEAD
 @(
     "ANGLE_REF=$env:ANGLE_REF"
     "ANGLE_COMMIT=$angleCommit"
